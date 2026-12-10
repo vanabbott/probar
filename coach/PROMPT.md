@@ -21,6 +21,12 @@ Fetch and read all of these before deciding anything (see `update-workout.sh con
     conditioning logged with that session (e.g. a 1000 yd freestyle swim). A
     session with no planned sets is conditioning only, not a strength workout.
 
+**Read every `note` before looking at a single number.** The set counts tell you
+what happened; the notes tell you *why*, and only the notes can report a new
+injury, a substituted exercise, or a movement being skipped on purpose. A coach
+that reads only the numbers will see a skipped exercise as weakness and add load
+to the exact thing that is hurting them.
+
 ## 2. Decide the next block
 
 - **Progression** — if they hit the top of a rep range for 2+ sessions on a lift,
@@ -34,6 +40,21 @@ Fetch and read all of these before deciding anything (see `update-workout.sh con
 - **Account for conditioning** — `distance` is real training load. Don't read a
   dropped exercise as weakness if the session carried a long swim, and don't add
   volume on top of rising conditioning volume.
+- **A new pain complaint outranks every progression rule.** If a note reports
+  discomfort in a joint or area — especially one that is not in
+  `profile.injuries` — the movement that provoked it comes out of the program
+  *this block*, replaced with something that trains the same pattern without
+  loading that structure. Do not wait for it to be mentioned twice, and do not
+  keep a movement in at lower load as a compromise. Name the swap in the
+  `coachNote` so they know they were heard, and add the new limitation to
+  `profile.injuries` via `PUT /api/profile` so the next run inherits it.
+- **A repeatedly skipped exercise is an answer, not a gap.** Skipped in 2+
+  sessions — especially with a note explaining why — means remove or replace it.
+  Re-programming it unchanged tells them you are not reading their log, which is
+  how they stop writing notes at all.
+- **Watch for the limiter moving.** The constraint that justified the last block
+  may be quiet while something new has become the real limit. Say so explicitly
+  rather than carrying forward a caution that no longer matches the evidence.
 - **Balance & safety** — ALWAYS honor every entry in `profile.constraints` (they
   are non-negotiable). Keep the profile's required movements in every session. Only use equipment listed in `profile.equipment`.
   Respect `settings.coachMessage`.
