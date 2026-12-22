@@ -19,7 +19,7 @@ needed, so code and content stay separate.
    **Accept**. Flip **Auto-activate** on in the Programs tab once you trust it.
 4. Every block is versioned; you can always revert to an earlier one.
 
-## Four ways to run it (simplest first)
+## Ways to run it (simplest first)
 
 All of these run on a machine on your LAN — nothing is exposed to the public
 internet, matching probar's pull-based CI posture.
@@ -42,20 +42,81 @@ its own context window and reports back a finished proposal. Useful when the
 what a schedule should invoke. Ask for it by name:
 > "Use the trainer subagent to reassess my block."
 
-### 3. Scheduled Claude routine (set-and-forget)
-Use the `/schedule` skill to run the `trainer` subagent every ~2 weeks on your
-Mac. Point it at this repo so it can read `PROMPT.md` and run the script. Set
-`PROBAR_URL` if the app isn't at `https://probar.k8s.home`.
+### 3. What does NOT work: cloud scheduled tasks
 
-Worth knowing before you automate: a scheduled run can propose a block, but it
-can't ask you what hurt this week. It only knows what you logged — which is an
-argument for the in-app RPE and note prompts earning their keep.
+Worth stating plainly, because it is the first thing anyone reaches for and it
+fails for a reason no prompt can fix.
 
-### 4. In-cluster CronWorkflow (fully autonomous)
-Mirror the existing CI poller (`ci-platform/`) with an Argo `CronWorkflow` that,
-every two weeks, runs a small container which calls the Anthropic API with
-`PROMPT.md` + the context JSON and POSTs the resulting program. Needs an
-`ANTHROPIC_API_KEY` Secret. This is the hands-off end state.
+> `probar.k8s.home` resolves to `192.168.68.203` — an RFC1918 address served by a
+> local resolver. A cloud scheduled task (`/schedule`) runs in Anthropic's
+> infrastructure and cannot route to it, so every API call fails. **Anything that
+> automates this has to run on the LAN.** In practice that means option 4: the
+> cluster itself.
+>
+> Running Claude Code headless on a Mac via `launchd` would also work in
+> principle, but needs a machine that can run Claude Code.
+
+Two things worth knowing before automating at all:
+
+- An unattended run can propose a block but **cannot ask you what hurt this
+  week.** It only knows what you logged, which is the whole argument for the
+  in-app RPE and note prompts.
+- Nothing auto-activates. `autoActivate` is false and the job never writes
+  `activeProgramId`, so the worst case of a bad unattended run is a block you
+  decline. The app's "New block from your coach" banner is also the
+  notification — you don't need a separate one.
+
+### 4. In-cluster CronJob (fully autonomous — the end state)
+[`cmd/coach`](../cmd/coach/main.go) is a second binary in the same image, run
+**daily** by a CronJob in the Helm chart, which lives in the separate
+[`charts`](https://github.com/vanabbott/charts) repo at `probar/templates/coach-cronjob.yaml`
+(the `probar/` chart in *this* repo is a scaffold and is not what the cluster runs).
+It needs no laptop: the cluster is always on and `probar.k8s.home` is a LAN
+address, which is exactly what rules out a cloud scheduled task.
+
+```bash
+kubectl create secret generic probar-anthropic --from-literal=apiKey=sk-ant-...
+# from a checkout of the charts repo
+helm upgrade probar ./probar --set coach.enabled=true --set coach.dryRun=true
+```
+
+Leave `coach.dryRun=true` for the first few runs — it logs the block it would
+propose and writes nothing. Watch it with
+`kubectl logs -l app.kubernetes.io/component=coach --tail=100`.
+
+**Three tiers, so a daily cadence stays cheap and doesn't churn the program:**
+
+| Tier | Cost | Runs when |
+|---|---|---|
+| 1. Gate | free, no model call | always; exits unless a session is dated today |
+| 2. Triage | ~3k tokens, `effort: low` | a session was logged today |
+| 3. Reprogram | ~30k tokens, `effort: high` | block ≥ `blockAgeDays` old, **or** triage says `urgent` |
+
+Daily *triage* rather than daily *re-programming* is the whole point. The
+progression rules in `PROMPT.md` compare several sessions at the **same**
+prescription, so re-programming after every workout would leave the coach unable
+to read the effect of its own last block — and would cost ~5× more. Meanwhile the
+cheap tier reads your notes the day you write them: the shoulder complaint in the
+November 2026 logs sat unread for three weeks, and that is the failure this fixes.
+
+At three workouts a week that's ~156 triage runs and ~26 full runs, about
+**$8/year** on `claude-sonnet-5-5`. Note this is Anthropic API billing, which is
+**separate from a Claude subscription** — it draws on prepaid credits.
+
+Token shaping worth knowing about, all in `cmd/coach`:
+
+- Only the **active** program is sent, never the library. Every block is kept as
+  history, so `/api/programs` is ~44KB and growing; the active one is ~8KB.
+- Sessions are **pre-digested into a table** (date, day, sets, RPE, swim, note)
+  plus a per-exercise weight history, instead of raw JSON — the same information
+  in roughly an eighth of the tokens, in the shape the coach reasons over anyway.
+- **No prompt caching.** Cache TTL is 5 minutes or 1 hour and these runs are 24
+  hours apart, so `cache_control` here would be cargo cult.
+
+**Known gaps.** A session logged after the scheduled hour misses same-day triage
+and is picked up by the next full run. And `PROMPT.md` tells the coach to record a
+new limitation in `profile.injuries`; the unattended job proposes the block but
+does **not** write the profile, so that still wants an interactive `/coach` run.
 
 ## Configuration
 
