@@ -416,7 +416,7 @@ func describeProgram(p program, full bool) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s (id %s, created %s)\n", p.Name, p.ID, p.CreatedAt)
 	for _, d := range p.Days {
-		fmt.Fprintf(&sb, "\nDay %s — %s (%s)", d.ID, d.Label, d.Focus)
+		fmt.Fprintf(&sb, "\n[day id %s — keep this id] %s (%s)", d.ID, d.Label, d.Focus)
 		if full && d.Color != "" {
 			fmt.Fprintf(&sb, " [color %s — keep]", d.Color)
 		}
@@ -943,7 +943,7 @@ func run(c config) error {
 		log.Printf("carried forward: %s", f)
 	}
 	if len(fixes) == 0 {
-		log.Printf("carried forward: nothing missing — the block was complete")
+		log.Printf("carried forward: nothing to repair — the block carried everything correctly")
 	}
 	if c.dryRun {
 		log.Printf("dry run — not writing. Proposed block:\n%s", blockJSON)
