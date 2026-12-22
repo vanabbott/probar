@@ -55,6 +55,19 @@ to the exact thing that is hurting them.
 - **Watch for the limiter moving.** The constraint that justified the last block
   may be quiet while something new has become the real limit. Say so explicitly
   rather than carrying forward a caution that no longer matches the evidence.
+- **Change only what the evidence gives you a reason to change.** A new block is
+  an edit of the last one, not a fresh draft. Carry `warmup`, `cooldown`, `rest`
+  values and day `color`s forward verbatim unless a note or the log justifies
+  touching them. Rewriting them is churn the user cannot see and did not ask
+  for, and it quietly drops cues that were put there for a reason. Name every
+  change you do make, in `coachNote` or in that exercise's `notes`. If you are
+  holding the block steady because there is not enough new evidence to progress,
+  hold all of it, not just the loads.
+- **The same exercise carries the same load everywhere it appears.** If a lift
+  runs on two days, its `targetWeight` must match on both. Where a previous
+  block left a `targetWeight` blank, recover the weight from that exercise's
+  `notes` or from the logged sessions and set it on every instance. Never infer
+  a different number per day.
 - **Balance & safety** — ALWAYS honor every entry in `profile.constraints` (they
   are non-negotiable). Keep the profile's required movements in every session. Only use equipment listed in `profile.equipment`.
   Respect `settings.coachMessage`.
