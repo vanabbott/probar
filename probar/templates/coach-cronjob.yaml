@@ -1,0 +1,94 @@
+{{- if .Values.coach.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "probar.fullname" . }}-coach
+  labels:
+    {{- include "probar.labels" . | nindent 4 }}
+    app.kubernetes.io/component: coach
+spec:
+  schedule: {{ .Values.coach.schedule | quote }}
+  {{- with .Values.coach.timeZone }}
+  # Requires Kubernetes 1.27+ (the CronJobTimeZone feature went GA there).
+  # Without it the schedule is interpreted in UTC and drifts by an hour twice a year.
+  timeZone: {{ . | quote }}
+  {{- end }}
+  # A coaching run costs tokens, so never let two overlap.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: {{ .Values.coach.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.coach.failedJobsHistoryLimit }}
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      # One retry. A transient blip gets another chance; a persistent failure
+      # stops instead of re-spending tokens on every attempt. Note that a failure
+      # AFTER the model call (e.g. the upload fails) does pay for the retry.
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ .Values.coach.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "probar.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: coach
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          serviceAccountName: {{ include "probar.serviceAccountName" . }}
+          # No PVC and no cluster API access: this job only talks to probar's HTTP
+          # API and to api.anthropic.com.
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+          containers:
+            - name: coach
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              # Second binary in the same image, so there is no separate build
+              # and the coach can never drift from the API it reads.
+              command: ["/coach"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                - name: PROBAR_URL
+                  value: "http://{{ include "probar.fullname" . }}:{{ .Values.service.port }}"
+                - name: ANTHROPIC_MODEL
+                  value: {{ .Values.coach.model | quote }}
+                - name: ANTHROPIC_VERSION
+                  value: {{ .Values.coach.apiVersion | quote }}
+                - name: COACH_BLOCK_AGE_DAYS
+                  value: {{ .Values.coach.blockAgeDays | quote }}
+                - name: COACH_PROMPT_PATH
+                  value: /etc/coach/PROMPT.md
+                - name: TZ
+                  value: {{ .Values.coach.timeZone | default "UTC" | quote }}
+                - name: ANTHROPIC_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.coach.apiKeySecret.name | quote }}
+                      key: {{ .Values.coach.apiKeySecret.key | quote }}
+                {{- if .Values.coach.dryRun }}
+                - name: COACH_DRY_RUN
+                  value: "1"
+                {{- end }}
+                {{- with .Values.coach.extraEnv }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+              resources:
+                {{- toYaml .Values.coach.resources | nindent 16 }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

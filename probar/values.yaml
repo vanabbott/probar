@@ -65,6 +65,59 @@ env:
   #       name: probar-write-token
   #       key: token
 
+# The unattended coaching job (cmd/coach), run as a CronJob in the cluster.
+# Disabled by default: it needs an Anthropic API key, which is billed separately
+# from a Claude subscription, so turning it on is a deliberate choice.
+#
+# Create the secret first:
+#   kubectl create secret generic probar-anthropic \
+#     --from-literal=apiKey=sk-ant-...
+#
+# It runs in three tiers so a daily schedule stays cheap and does not churn the
+# program: a free gate (was anything logged today?), a ~3k-token triage of that
+# session's notes, and the full ~30k-token reprogram only when the block is old
+# enough or triage flags something urgent. Roughly $8/year at 3 workouts a week.
+#
+# Nothing it produces is auto-activated — blocks arrive as "proposed" and wait
+# for Accept in the app.
+coach:
+  enabled: false
+  # Daily. Late enough to catch an evening workout; anything logged after this
+  # hour is picked up by the next full reprogram rather than same-day triage.
+  schedule: "0 22 * * *"
+  # Interpreted by Kubernetes 1.27+; also sets TZ in the container, which is what
+  # decides whether a session counts as "today".
+  timeZone: America/New_York
+  model: claude-sonnet-5-5
+  # Pinned so the API version can move without a rebuild.
+  apiVersion: "2023-06-01"
+  # Minimum age of the active block before the expensive tier may run on age
+  # alone. An urgent triage finding overrides this.
+  blockAgeDays: 12
+  # Set true to log the proposed block instead of uploading it. Worth doing for
+  # the first few runs.
+  dryRun: false
+  apiKeySecret:
+    name: probar-anthropic
+    key: apiKey
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  # Generous: a high-effort run with adaptive thinking can take several minutes.
+  activeDeadlineSeconds: 1800
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  extraEnv: []
+  # - name: PROBAR_WRITE_TOKEN
+  #   valueFrom:
+  #     secretKeyRef:
+  #       name: probar-write-token
+  #       key: token
+
 service:
   type: ClusterIP
   port: 8080
