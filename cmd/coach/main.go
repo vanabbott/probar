@@ -544,6 +544,167 @@ func extractJSON(text string) string {
 // Publishing — propose, never activate
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Carry-forward guard
+// ---------------------------------------------------------------------------
+
+func listLen(v any) int {
+	l, _ := v.([]any)
+	return len(l)
+}
+
+// carryForward repairs a proposed block against the program it replaces.
+//
+// PROMPT.md tells the coach to carry warmup, cooldown, rest values and day
+// colours forward unchanged when the log gives no reason to change them. The
+// first run under that rule complied by leaving those fields out altogether,
+// which is worse than rewriting them: both write paths take the object as
+// given, so an absent key becomes a zero value and a block whose own note says
+// it is holding steady ships with no warmup, no cooldown, and every rest reset
+// to the app default. Program.Validate() requires none of those fields, so
+// nothing downstream catches it either.
+//
+// The deeper cause is here, not in the prompt: the structs above model only the
+// fields the coach reasons about, so describeProgram never showed the model a
+// warmup, a rest or a colour to begin with. It could not carry forward what it
+// was never given. Until those are part of the prompt, fill them back in from
+// the raw active program and say exactly what was filled.
+//
+// Day IDs get stricter treatment because sessions reference them by dayId: a
+// silent renumbering (1,2,3,4 -> D1,D2,D3,D4) splits every future session into
+// a different ID space from the whole logged history, which breaks the
+// same-prescription comparison the tiering exists to protect.
+func carryForward(blockJSON string, activeRaw map[string]any) (string, []string, error) {
+	var block map[string]any
+	if err := json.Unmarshal([]byte(blockJSON), &block); err != nil {
+		return "", nil, fmt.Errorf("model did not return valid JSON: %w", err)
+	}
+
+	blockDays, _ := block["days"].([]any)
+	if len(blockDays) == 0 {
+		return "", nil, errors.New("proposed block has no days array; not a program")
+	}
+	activeDays, _ := activeRaw["days"].([]any)
+
+	var fixes []string
+
+	// Whole lists the model drops rather than repeats.
+	for _, k := range []string{"warmup", "cooldown"} {
+		if listLen(block[k]) > 0 {
+			continue
+		}
+		if listLen(activeRaw[k]) == 0 {
+			continue
+		}
+		block[k] = activeRaw[k]
+		fixes = append(fixes, fmt.Sprintf("%s was missing — copied %d item(s) from the active block", k, listLen(activeRaw[k])))
+	}
+
+	// Day IDs must match the active program's, in order.
+	if len(activeDays) > 0 {
+		var wantIDs, gotIDs []string
+		for _, d := range activeDays {
+			m, _ := d.(map[string]any)
+			s, _ := m["id"].(string)
+			wantIDs = append(wantIDs, s)
+		}
+		for _, d := range blockDays {
+			m, _ := d.(map[string]any)
+			s, _ := m["id"].(string)
+			gotIDs = append(gotIDs, s)
+		}
+		if strings.Join(wantIDs, ",") != strings.Join(gotIDs, ",") {
+			if len(wantIDs) != len(gotIDs) {
+				// A different number of days is a structural change, not a
+				// slip. Refuse rather than guess at the mapping; a restructure
+				// should go through an interactive run where it can be argued.
+				return "", nil, fmt.Errorf("proposed block changes the day count (%d -> %d) and renames the day ids (%s -> %s); refusing to propose it",
+					len(wantIDs), len(gotIDs), strings.Join(wantIDs, ","), strings.Join(gotIDs, ","))
+			}
+			for i, d := range blockDays {
+				m, _ := d.(map[string]any)
+				m["id"] = wantIDs[i]
+			}
+			fixes = append(fixes, fmt.Sprintf("day ids were renamed (%s) — restored to the active block's (%s), because sessions reference them by dayId",
+				strings.Join(gotIDs, ","), strings.Join(wantIDs, ",")))
+		}
+	}
+
+	// Per-day colour, and per-exercise rest matched by name.
+	for i, d := range blockDays {
+		bd, _ := d.(map[string]any)
+		if bd == nil {
+			continue
+		}
+		var ad map[string]any
+		if i < len(activeDays) {
+			ad, _ = activeDays[i].(map[string]any)
+		}
+		if ad == nil {
+			continue
+		}
+
+		if s, _ := bd["color"].(string); s == "" {
+			if src, _ := ad["color"].(string); src != "" {
+				bd["color"] = src
+				fixes = append(fixes, fmt.Sprintf("day %v colour was missing — copied %s", bd["id"], src))
+			}
+		}
+
+		// Prefer a rest value from the same day, then anywhere in the block.
+		rest := map[string]any{}
+		for _, ae := range exercisesOf(ad) {
+			if n, _ := ae["name"].(string); n != "" && ae["rest"] != nil {
+				rest[n] = ae["rest"]
+			}
+		}
+		for _, other := range activeDays {
+			om, _ := other.(map[string]any)
+			for _, ae := range exercisesOf(om) {
+				n, _ := ae["name"].(string)
+				if n == "" || ae["rest"] == nil {
+					continue
+				}
+				if _, seen := rest[n]; !seen {
+					rest[n] = ae["rest"]
+				}
+			}
+		}
+
+		missing := 0
+		for _, be := range exercisesOf(bd) {
+			if be["rest"] != nil {
+				continue
+			}
+			n, _ := be["name"].(string)
+			if src, ok := rest[n]; ok {
+				be["rest"] = src
+				missing++
+			}
+		}
+		if missing > 0 {
+			fixes = append(fixes, fmt.Sprintf("day %v: rest was missing on %d exercise(s) — copied from the active block", bd["id"], missing))
+		}
+	}
+
+	out, err := json.Marshal(block)
+	if err != nil {
+		return "", nil, fmt.Errorf("re-encode repaired block: %w", err)
+	}
+	return string(out), fixes, nil
+}
+
+func exercisesOf(d map[string]any) []map[string]any {
+	raw, _ := d["exercises"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, e := range raw {
+		if m, ok := e.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func propose(c config, blockJSON string) (string, error) {
 	var block map[string]any
 	if err := json.Unmarshal([]byte(blockJSON), &block); err != nil {
@@ -586,10 +747,10 @@ func propose(c config, blockJSON string) (string, error) {
 
 func run(c config) error {
 	var (
-		sessions []session
-		programs []program
-		settings map[string]any
-		prof     profile
+		sessions    []session
+		programsRaw []map[string]any
+		settings    map[string]any
+		prof        profile
 	)
 	if err := c.getJSON("/api/sessions", &sessions); err != nil {
 		return err
@@ -612,7 +773,10 @@ func run(c config) error {
 		return nil
 	}
 
-	if err := c.getJSON("/api/programs", &programs); err != nil {
+	// Read the library raw as well as typed: the structs above model only the
+	// fields the coach reasons about, so warmup, cooldown, rest and colour are
+	// invisible to them. carryForward needs the real values to put back.
+	if err := c.getJSON("/api/programs", &programsRaw); err != nil {
 		return err
 	}
 	if err := c.getJSON("/api/profile", &prof); err != nil {
@@ -620,15 +784,23 @@ func run(c config) error {
 	}
 
 	activeID, _ := settings["activeProgramId"].(string)
-	var active program
-	for _, p := range programs {
-		if p.ID == activeID {
-			active = p
+	var activeRaw map[string]any
+	for _, p := range programsRaw {
+		if id, _ := p["id"].(string); id == activeID {
+			activeRaw = p
 			break
 		}
 	}
-	if active.ID == "" {
+	if activeRaw == nil {
 		return fmt.Errorf("active program %q not found in the library", activeID)
+	}
+	var active program
+	b, err := json.Marshal(activeRaw)
+	if err != nil {
+		return fmt.Errorf("re-encode active program: %w", err)
+	}
+	if err := json.Unmarshal(b, &active); err != nil {
+		return fmt.Errorf("decode active program: %w", err)
 	}
 
 	// TIER 2 — triage today's work.
@@ -678,6 +850,18 @@ func run(c config) error {
 		return fmt.Errorf("reprogram: %w", err)
 	}
 
+	// Repair what the model left out before anything else looks at the block,
+	// so a dry run shows exactly what would have been uploaded.
+	blockJSON, fixes, err := carryForward(blockJSON, activeRaw)
+	if err != nil {
+		return fmt.Errorf("carry forward: %w", err)
+	}
+	for _, f := range fixes {
+		log.Printf("carried forward: %s", f)
+	}
+	if len(fixes) == 0 {
+		log.Printf("carried forward: nothing missing — the block was complete")
+	}
 	if c.dryRun {
 		log.Printf("dry run — not writing. Proposed block:\n%s", blockJSON)
 		return nil
