@@ -57,12 +57,23 @@ to the exact thing that is hurting them.
   rather than carrying forward a caution that no longer matches the evidence.
 - **Change only what the evidence gives you a reason to change.** A new block is
   an edit of the last one, not a fresh draft. Carry `warmup`, `cooldown`, `rest`
-  values and day `color`s forward verbatim unless a note or the log justifies
+  values and day `color`s forward unchanged unless a note or the log justifies
   touching them. Rewriting them is churn the user cannot see and did not ask
   for, and it quietly drops cues that were put there for a reason. Name every
   change you do make, in `coachNote` or in that exercise's `notes`. If you are
   holding the block steady because there is not enough new evidence to progress,
   hold all of it, not just the loads.
+- **Carrying a field forward means copying its value into your output, never
+  leaving the field out.** Your output is always a COMPLETE program. An omitted
+  key is not read as "unchanged" — it is saved as empty, so dropping `warmup`,
+  `cooldown`, `rest` or `color` deletes them. If you were not shown a field's
+  current value and have no reason to change it, you still have to emit
+  something sane for it rather than nothing.
+- **Day `id`s must match the active program's exactly, in the same order.**
+  Sessions reference days by `dayId`, so renaming `1,2,3,4` to anything else
+  splits every future session off from the entire logged history and breaks the
+  same-prescription comparison the progression rules depend on. Keep the ids
+  even when you relabel or re-focus a day.
 - **The same exercise carries the same load everywhere it appears.** If a lift
   runs on two days, its `targetWeight` must match on both. Where a previous
   block left a `targetWeight` blank, recover the weight from that exercise's
