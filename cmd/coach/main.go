@@ -121,12 +121,14 @@ type exercise struct {
 	Key          bool   `json:"key"`
 	TargetWeight string `json:"targetWeight"`
 	Notes        string `json:"notes"`
+	Rest         int    `json:"rest"`
 }
 
 type day struct {
 	ID        string     `json:"id"`
 	Label     string     `json:"label"`
 	Focus     string     `json:"focus"`
+	Color     string     `json:"color"`
 	Exercises []exercise `json:"exercises"`
 }
 
@@ -136,7 +138,14 @@ type program struct {
 	Author    string `json:"author"`
 	CreatedAt string `json:"createdAt"`
 	CoachNote string `json:"coachNote"`
+	Warmup    []step `json:"warmup"`
+	Cooldown  []step `json:"cooldown"`
 	Days      []day  `json:"days"`
+}
+
+type step struct {
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
 }
 
 type sessionExercise struct {
@@ -396,19 +405,48 @@ func compactWeights(sessions []session) string {
 // describeProgram renders one program's prescription compactly. Only the ACTIVE
 // program is ever sent: the library is ~44KB because every block is kept as
 // history, and the coach needs the current prescription, not all six.
-func describeProgram(p program) string {
+//
+// full controls whether the warm-up and cool-down are included. Triage does not
+// need them and they are not free, but reprogram does: the coach is told to
+// carry warmup, cooldown, rest and colour forward unchanged, and it cannot carry
+// forward what it was never shown. Leaving them out of this string is what made
+// an earlier run invent four plausible replacements for a six-item warm-up and
+// state in its own coachNote that the real ones "weren't visible to me".
+func describeProgram(p program, full bool) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s (id %s, created %s)\n", p.Name, p.ID, p.CreatedAt)
 	for _, d := range p.Days {
-		fmt.Fprintf(&sb, "\nDay %s — %s (%s)\n", d.ID, d.Label, d.Focus)
+		fmt.Fprintf(&sb, "\nDay %s — %s (%s)", d.ID, d.Label, d.Focus)
+		if full && d.Color != "" {
+			fmt.Fprintf(&sb, " [color %s — keep]", d.Color)
+		}
+		sb.WriteString("\n")
 		for _, e := range d.Exercises {
 			star := ""
 			if e.Key {
 				star = " [KEY]"
 			}
-			fmt.Fprintf(&sb, "  %s %dx%s %s%s\n", e.Name, e.Sets, e.Reps, e.TargetWeight, star)
+			fmt.Fprintf(&sb, "  %s %dx%s %s", e.Name, e.Sets, e.Reps, e.TargetWeight)
+			if full && e.Rest > 0 {
+				fmt.Fprintf(&sb, " rest %ds", e.Rest)
+			}
+			fmt.Fprintf(&sb, "%s\n", star)
 		}
 	}
+	if !full {
+		return sb.String()
+	}
+	writeSteps := func(heading string, steps []step) {
+		if len(steps) == 0 {
+			return
+		}
+		fmt.Fprintf(&sb, "\n%s — reuse these exactly unless the log justifies a change:\n", heading)
+		for _, s := range steps {
+			fmt.Fprintf(&sb, "  %s — %s\n", s.Name, s.Detail)
+		}
+	}
+	writeSteps("Warm-up", p.Warmup)
+	writeSteps("Cool-down", p.Cooldown)
 	return sb.String()
 }
 
@@ -459,7 +497,7 @@ func triage(c config, todays []session, active program, prof profile) (string, s
 	sb.WriteString("TODAY'S SESSION(S):\n")
 	sb.WriteString(compactSessions(todays, len(todays)))
 	sb.WriteString("\nCURRENT PRESCRIPTION:\n")
-	sb.WriteString(describeProgram(active))
+	sb.WriteString(describeProgram(active, false))
 	sb.WriteString("\nATHLETE:\n")
 	sb.WriteString(describeProfile(prof))
 
@@ -501,7 +539,7 @@ func reprogram(c config, promptMD string, all []session, active program, prof pr
 	sb.WriteString("ATHLETE PROFILE:\n")
 	sb.WriteString(describeProfile(prof))
 	sb.WriteString("\nACTIVE PROGRAM (the one to supersede):\n")
-	sb.WriteString(describeProgram(active))
+	sb.WriteString(describeProgram(active, true))
 	sb.WriteString("\nSESSION LOG (most recent last; read every note before any number):\n")
 	sb.WriteString(compactSessions(all, 40))
 	sb.WriteString("\nLOGGED WEIGHTS PER EXERCISE:\n")
@@ -588,19 +626,28 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 
 	var fixes []string
 
-	// Whole lists the model drops rather than repeats.
+	// Warm-up and cool-down are presentation, not programming. An unattended run
+	// has no reason to touch either, and the run that did quietly dropped Cat-Cow
+	// and the band shoulder pass-through from the warm-up of someone with a
+	// flexion-intolerant disk and a symptomatic shoulder. Restore them whether
+	// they were omitted or rewritten; changing them is an interactive decision.
 	for _, k := range []string{"warmup", "cooldown"} {
-		if listLen(block[k]) > 0 {
-			continue
-		}
 		if listLen(activeRaw[k]) == 0 {
 			continue
 		}
-		block[k] = activeRaw[k]
-		fixes = append(fixes, fmt.Sprintf("%s was missing — copied %d item(s) from the active block", k, listLen(activeRaw[k])))
+		switch {
+		case listLen(block[k]) == 0:
+			block[k] = activeRaw[k]
+			fixes = append(fixes, fmt.Sprintf("%s was missing — restored the active block's %d item(s)", k, listLen(activeRaw[k])))
+		case !sameSteps(block[k], activeRaw[k]):
+			fixes = append(fixes, fmt.Sprintf("%s was rewritten (%d item(s) proposed) — restored the active block's %d", k, listLen(block[k]), listLen(activeRaw[k])))
+			block[k] = activeRaw[k]
+		}
 	}
 
-	// Day IDs must match the active program's, in order.
+	// Day ids must match the active program's, in order: sessions reference days
+	// by dayId, so a rename splits every future session off from the logged
+	// history and breaks the same-prescription comparison the tiering protects.
 	if len(activeDays) > 0 {
 		var wantIDs, gotIDs []string
 		for _, d := range activeDays {
@@ -615,9 +662,9 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 		}
 		if strings.Join(wantIDs, ",") != strings.Join(gotIDs, ",") {
 			if len(wantIDs) != len(gotIDs) {
-				// A different number of days is a structural change, not a
-				// slip. Refuse rather than guess at the mapping; a restructure
-				// should go through an interactive run where it can be argued.
+				// A different number of days is a structural change, not a slip.
+				// Refuse rather than guess at the mapping; a restructure should
+				// go through an interactive run where it can be argued.
 				return "", nil, fmt.Errorf("proposed block changes the day count (%d -> %d) and renames the day ids (%s -> %s); refusing to propose it",
 					len(wantIDs), len(gotIDs), strings.Join(wantIDs, ","), strings.Join(gotIDs, ","))
 			}
@@ -630,7 +677,6 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 		}
 	}
 
-	// Per-day colour, and per-exercise rest matched by name.
 	for i, d := range blockDays {
 		bd, _ := d.(map[string]any)
 		if bd == nil {
@@ -644,14 +690,22 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 			continue
 		}
 
-		if s, _ := bd["color"].(string); s == "" {
-			if src, _ := ad["color"].(string); src != "" {
-				bd["color"] = src
-				fixes = append(fixes, fmt.Sprintf("day %v colour was missing — copied %s", bd["id"], src))
+		// Colour is pure presentation; treat it like warm-up.
+		src, _ := ad["color"].(string)
+		got, _ := bd["color"].(string)
+		if src != "" && got != src {
+			bd["color"] = src
+			if got == "" {
+				fixes = append(fixes, fmt.Sprintf("day %v colour was missing — restored %s", bd["id"], src))
+			} else {
+				fixes = append(fixes, fmt.Sprintf("day %v colour was changed (%s) — restored %s", bd["id"], got, src))
 			}
 		}
 
-		// Prefer a rest value from the same day, then anywhere in the block.
+		// Rest, matched by name, preferring the same day over the rest of the
+		// block. Unlike warm-up this IS a programming lever - 180s on a heavy
+		// rack pull is a defensible opinion - so a changed value is reported and
+		// left alone, while a missing one is filled in.
 		rest := map[string]any{}
 		for _, ae := range exercisesOf(ad) {
 			if n, _ := ae["name"].(string); n != "" && ae["rest"] != nil {
@@ -671,19 +725,27 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 			}
 		}
 
-		missing := 0
+		filled, drifted := 0, 0
 		for _, be := range exercisesOf(bd) {
-			if be["rest"] != nil {
+			n, _ := be["name"].(string)
+			want, ok := rest[n]
+			if !ok {
 				continue
 			}
-			n, _ := be["name"].(string)
-			if src, ok := rest[n]; ok {
-				be["rest"] = src
-				missing++
+			if be["rest"] == nil {
+				be["rest"] = want
+				filled++
+				continue
+			}
+			if fmt.Sprint(be["rest"]) != fmt.Sprint(want) {
+				drifted++
 			}
 		}
-		if missing > 0 {
-			fixes = append(fixes, fmt.Sprintf("day %v: rest was missing on %d exercise(s) — copied from the active block", bd["id"], missing))
+		if filled > 0 {
+			fixes = append(fixes, fmt.Sprintf("day %v: rest was missing on %d exercise(s) — restored from the active block", bd["id"], filled))
+		}
+		if drifted > 0 {
+			fixes = append(fixes, fmt.Sprintf("day %v: rest differs from the active block on %d exercise(s) — left as proposed, check the coachNote says why", bd["id"], drifted))
 		}
 	}
 
@@ -692,6 +754,27 @@ func carryForward(blockJSON string, activeRaw map[string]any) (string, []string,
 		return "", nil, fmt.Errorf("re-encode repaired block: %w", err)
 	}
 	return string(out), fixes, nil
+}
+
+// sameSteps compares two warm-up or cool-down lists by name and detail.
+func sameSteps(a, b any) bool {
+	al, _ := a.([]any)
+	bl, _ := b.([]any)
+	if len(al) != len(bl) {
+		return false
+	}
+	for i := range al {
+		am, _ := al[i].(map[string]any)
+		bm, _ := bl[i].(map[string]any)
+		an, _ := am["name"].(string)
+		bn, _ := bm["name"].(string)
+		ad, _ := am["detail"].(string)
+		bdet, _ := bm["detail"].(string)
+		if an != bn || ad != bdet {
+			return false
+		}
+	}
+	return true
 }
 
 func exercisesOf(d map[string]any) []map[string]any {

@@ -66,9 +66,10 @@ to the exact thing that is hurting them.
 - **Carrying a field forward means copying its value into your output, never
   leaving the field out.** Your output is always a COMPLETE program. An omitted
   key is not read as "unchanged" — it is saved as empty, so dropping `warmup`,
-  `cooldown`, `rest` or `color` deletes them. If you were not shown a field's
-  current value and have no reason to change it, you still have to emit
-  something sane for it rather than nothing.
+  `cooldown`, `rest` or `color` deletes them. The active block you are shown
+  includes its warm-up, cool-down, rest values and day colours for exactly this
+  reason: copy them across. Do not invent replacements, and never describe a
+  field you were given as a default.
 - **Day `id`s must match the active program's exactly, in the same order.**
   Sessions reference days by `dayId`, so renaming `1,2,3,4` to anything else
   splits every future session off from the entire logged history and breaks the
