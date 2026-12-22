@@ -68,12 +68,15 @@ Two things worth knowing before automating at all:
 
 ### 4. In-cluster CronJob (fully autonomous — the end state)
 [`cmd/coach`](../cmd/coach/main.go) is a second binary in the same image, run
-**daily** by the CronJob in [the chart](../probar/templates/coach-cronjob.yaml).
+**daily** by a CronJob in the Helm chart, which lives in the separate
+[`charts`](https://github.com/vanabbott/charts) repo at `probar/templates/coach-cronjob.yaml`
+(the `probar/` chart in *this* repo is a scaffold and is not what the cluster runs).
 It needs no laptop: the cluster is always on and `probar.k8s.home` is a LAN
 address, which is exactly what rules out a cloud scheduled task.
 
 ```bash
 kubectl create secret generic probar-anthropic --from-literal=apiKey=sk-ant-...
+# from a checkout of the charts repo
 helm upgrade probar ./probar --set coach.enabled=true --set coach.dryRun=true
 ```
 
