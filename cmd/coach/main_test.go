@@ -212,3 +212,90 @@ func TestCarryForwardRejectsNonPrograms(t *testing.T) {
 		})
 	}
 }
+
+// The second failure shape: nothing omitted, but warm-up, cool-down and colours
+// invented wholesale because the model was never shown the real ones. The guard
+// restores them regardless of why they differ.
+func TestCarryForwardRestoresRewrittenPresentation(t *testing.T) {
+	proposal := `{
+      "name": "v7",
+      "warmup":   [{"name": "Easy Bike or Erg"}, {"name": "Glute Bridge"}],
+      "cooldown": [{"name": "Figure-4 Glute Stretch"}],
+      "days": [
+        {"id": "1", "color": "#FF8A4F", "exercises": [{"name": "Goblet Squat", "sets": 4, "reps": "8", "rest": 120}]},
+        {"id": "2", "color": "#34C77B", "exercises": [{"name": "Rear Delt Fly (machine)", "sets": 3, "reps": "15", "rest": 60}]}
+      ]
+    }`
+
+	out, fixes, err := carryForward(proposal, mustActive(t))
+	if err != nil {
+		t.Fatalf("carryForward: %v", err)
+	}
+	block := decode(t, out)
+
+	if got := listLen(block["warmup"]); got != 3 {
+		t.Errorf("warmup = %d items, want the active block's 3 restored", got)
+	}
+	if got := listLen(block["cooldown"]); got != 2 {
+		t.Errorf("cooldown = %d items, want the active block's 2 restored", got)
+	}
+	first, _ := block["warmup"].([]any)[1].(map[string]any)
+	if n, _ := first["name"].(string); n != "Cat-Cow" {
+		t.Errorf("warmup[1] = %q, want Cat-Cow back", n)
+	}
+	if got, _ := dayByID(t, block, "1")["color"].(string); got != "#4F8CFF" {
+		t.Errorf("day 1 colour = %q, want #4F8CFF restored", got)
+	}
+	if got, _ := dayByID(t, block, "2")["color"].(string); got != "#6F5CFF" {
+		t.Errorf("day 2 colour = %q, want #6F5CFF restored", got)
+	}
+
+	var saidRewritten bool
+	for _, f := range fixes {
+		if strings.Contains(f, "rewritten") {
+			saidRewritten = true
+		}
+	}
+	if !saidRewritten {
+		t.Errorf("a rewrite should be reported as such; fixes were %v", fixes)
+	}
+}
+
+// Rest is a real programming lever, so a changed value is reported rather than
+// reverted - the coach is allowed to lengthen rest on a heavy pull and say why.
+func TestCarryForwardReportsRestDriftWithoutReverting(t *testing.T) {
+	proposal := `{
+      "name": "v7",
+      "warmup":   [{"name": "Bike or Row"}, {"name": "Cat-Cow"}, {"name": "Band Shoulder Pass-Through"}],
+      "cooldown": [{"name": "Child's Pose"}, {"name": "Thoracic Extension over Bench"}],
+      "days": [
+        {"id": "1", "color": "#4F8CFF", "exercises": [
+          {"name": "Goblet Squat", "sets": 4, "reps": "8", "rest": 180},
+          {"name": "Bird-Dog",     "sets": 3, "reps": "8/side", "rest": 45}
+        ]},
+        {"id": "2", "color": "#6F5CFF", "exercises": [
+          {"name": "Rear Delt Fly (machine)", "sets": 3, "reps": "15", "rest": 60},
+          {"name": "Bird-Dog",                "sets": 3, "reps": "8/side", "rest": 45}
+        ]}
+      ]
+    }`
+
+	out, fixes, err := carryForward(proposal, mustActive(t))
+	if err != nil {
+		t.Fatalf("carryForward: %v", err)
+	}
+	block := decode(t, out)
+
+	if got := exerciseByName(t, dayByID(t, block, "1"), "Goblet Squat")["rest"]; got != float64(180) {
+		t.Errorf("rest = %v, want the proposed 180 left alone", got)
+	}
+	var reported bool
+	for _, f := range fixes {
+		if strings.Contains(f, "rest differs") {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Errorf("rest drift should be reported; fixes were %v", fixes)
+	}
+}
